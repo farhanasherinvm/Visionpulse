@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+data/
+demo_data/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+deploy_test_data/

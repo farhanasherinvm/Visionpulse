@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: visionpulse-demo
+    runtime: python
+    plan: free
+    buildCommand: cd frontend && npm ci && npm run build && cd .. && python -m pip install --upgrade pip && python -m pip install -r requirements-web.txt
+    startCommand: python seed_demo.py && python -m uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: VISIONPULSE_DEMO_MODE
+        value: "1"
+      - key: VISIONPULSE_DATA_DIR
+        value: /tmp/visionpulse-demo
+      - key: PYTHONUNBUFFERED
+        value: "1"
