@@ -6,10 +6,12 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlencode
 
 import cv2
 from fastapi import FastAPI, HTTPException, Query
@@ -39,12 +41,20 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def connect_db() -> sqlite3.Connection:
+@contextmanager
+def connect_db() -> Iterator[sqlite3.Connection]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB_PATH, timeout=10)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
-    return db
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def initialize_db() -> None:
@@ -243,12 +253,11 @@ def load_model(model_path: str):
 
 
 def record_detection(camera_id: int | None, kind: str, severity: str, message: str) -> None:
-    if camera_id is not None:
-        with connect_db() as db:
-            db.execute(
-                "INSERT INTO events(camera_id,kind,severity,message,created_at) VALUES(?,?,?,?,?)",
-                (camera_id, kind, severity, message[:500], utc_now()),
-            )
+    with connect_db() as db:
+        db.execute(
+            "INSERT INTO events(camera_id,kind,severity,message,created_at) VALUES(?,?,?,?,?)",
+            (camera_id, kind, severity, message[:500], utc_now()),
+        )
 
 
 def set_camera_status(camera_id: int | None, status: Literal["online", "offline"]) -> None:
@@ -282,10 +291,13 @@ async def upload_demo(
         while chunk := await file.read(1024 * 1024):
             output.write(chunk)
     DEMO_UPLOADS[demo_id] = destination
+    stream_params = {"ai_mode": ai_mode}
+    if camera_id is not None:
+        stream_params["camera_id"] = str(camera_id)
     return {
         "demo_id": demo_id,
         "filename": file.filename,
-        "stream_url": f"/api/demos/{demo_id}/stream?camera_id={camera_id or ''}&ai_mode={ai_mode}",
+        "stream_url": f"/api/demos/{demo_id}/stream?{urlencode(stream_params)}",
     }
 
 
