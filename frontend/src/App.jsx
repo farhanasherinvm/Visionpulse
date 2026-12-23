@@ -9,6 +9,7 @@ import {
 const navigation = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'cameras', label: 'Cameras', icon: Camera },
+  { id: 'demo', label: 'Live demo', icon: Wifi },
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'alerts', label: 'Alerts', icon: Bell },
 ];
@@ -16,7 +17,7 @@ const navigation = [
 const modeLabels = {
   intrusion: 'Intrusion detection', people_count: 'People counting',
   vehicle_count: 'Vehicle counting', animal: 'Animal detection', health: 'Camera health',
-  barcode_scan: 'Barcode scanning',
+  barcode_scan: 'Barcode scanning', warehouse: 'Warehouse boxes and barcodes',
 };
 
 async function api(path, options = {}) {
@@ -159,6 +160,7 @@ function App() {
           {error && <div className="error-banner"><WifiOff size={16} /><span>{error} Make sure the VisionPulse API is running.</span><button onClick={refresh}>Retry</button></div>}
           {page === 'overview' && <Overview summary={summary} cameras={cameras} events={events} loading={loading} setPage={setPage} openModal={setModal} />}
           {page === 'cameras' && <CamerasPage cameras={filteredCameras} loading={loading} openModal={setModal} onDelete={(camera) => handleDelete('cameras', camera)} />}
+          {page === 'demo' && <DemoPage cameras={cameras} />}
           {page === 'customers' && <CustomersPage customers={filteredCustomers} loading={loading} openModal={setModal} onDelete={(customer) => handleDelete('customers', customer)} />}
           {page === 'alerts' && <AlertsPage events={events} loading={loading} />}
         </div>
@@ -220,6 +222,69 @@ function EmptyState({ icon: Icon, title, text, action }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={19} /></div><strong>{title}</strong><p>{text}</p>{action}</div>;
 }
 
+function DemoPage({ cameras }) {
+  const [cameraId, setCameraId] = useState('');
+  const [aiMode, setAiMode] = useState('warehouse');
+  const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function uploadVideo(event) {
+    event.preventDefault();
+    if (!file) {
+      setError('Choose a warehouse MP4, MOV, AVI, or MKV video.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    const form = new FormData();
+    form.append('file', file);
+    if (cameraId) form.append('camera_id', cameraId);
+    form.append('ai_mode', aiMode);
+    try {
+      const response = await fetch('/api/demos/upload', { method: 'POST', body: form });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail || 'Could not upload the video.');
+      setPreviewUrl(body.stream_url);
+    } catch (uploadError) {
+      setError(uploadError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openCamera() {
+    setError('');
+    if (!cameraId) {
+      setError('Select a registered camera.');
+      return;
+    }
+    setPreviewUrl(`/api/cameras/${cameraId}/stream?ai_mode=${encodeURIComponent(aiMode)}`);
+  }
+
+  return <>
+    <PageHeading eyebrow="CLIENT DEMONSTRATION" title="Live warehouse demo" description="Test a supplied video or connect a registered RTSP CCTV camera." />
+    <div className="demo-grid">
+      <section className="surface demo-controls">
+        <h2>Detection source</h2>
+        <div className="form-field"><span>Camera</span><select value={cameraId} onChange={(event) => setCameraId(event.target.value)}><option value="">Demo without registration</option>{cameras.map((camera) => <option key={camera.id} value={camera.id}>{camera.name}</option>)}</select></div>
+        <div className="form-field"><span>AI mode</span><select value={aiMode} onChange={(event) => setAiMode(event.target.value)}><option value="warehouse">Warehouse boxes and barcodes</option><option value="barcode_scan">Barcode scanning</option><option value="people_count">People counting</option><option value="intrusion">Camera health and people</option></select></div>
+        <div className="form-field"><span>Provided warehouse video</span><input type="file" accept=".mp4,.mov,.avi,.mkv,video/*" onChange={(event) => setFile(event.target.files?.[0] || null)} /></div>
+        <button className="button button-primary" onClick={uploadVideo} disabled={busy}>{busy ? 'Uploading…' : 'Upload and analyze video'}</button>
+        <div className="demo-divider"><span>OR</span></div>
+        <button className="button button-secondary" onClick={openCamera}>Open registered RTSP camera</button>
+        {error && <div className="form-error">{error}</div>}
+        <p className="demo-note">Warehouse box recognition requires a trained parcel-box model. Set VISIONPULSE_BOX_MODEL to the model weight file; barcode scanning works without it.</p>
+      </section>
+      <section className="surface demo-preview">
+        <div className="section-heading"><div><h2>Live detection preview</h2><p>The server processes the selected source and streams annotated frames.</p></div>{previewUrl && <span className="live-tag"><i /> LIVE</span>}</div>
+        {previewUrl ? <img className="demo-image" src={previewUrl} alt="Annotated live warehouse detection preview" /> : <div className="demo-placeholder"><Camera size={34} /><strong>No source selected</strong><span>Upload a video or open an RTSP camera.</span></div>}
+      </section>
+    </div>
+  </>;
+}
+
 function CamerasPage({ cameras, loading, openModal, onDelete }) {
   return <><PageHeading eyebrow="DEVICE MANAGEMENT" title="Cameras" description="Manage camera connections and AI monitoring modes." action={<button className="button button-primary" onClick={() => openModal('camera')}><Plus size={16} /> Add a camera</button>} /><section className="surface data-surface"><div className="table-toolbar"><div><h2>All cameras <span className="count-chip">{cameras.length}</span></h2><p>Camera health refreshes automatically</p></div><div className="table-filter"><Settings2 size={15} /> All statuses <ChevronDown size={14} /></div></div><div className="camera-table-head"><span>CAMERA</span><span>CUSTOMER</span><span>AI MODE</span><span>STATUS</span><span>LAST SEEN</span><span /></div>{cameras.map((camera) => <CameraRow key={camera.id} camera={camera} onDelete={onDelete} />)}{!cameras.length && <EmptyState icon={Camera} title={loading ? 'Loading cameras…' : 'No cameras registered'} text={loading ? 'Fetching your camera network.' : 'Add a camera to start managing its status and AI mode.'} action={!loading && <button className="button button-primary button-small" onClick={() => openModal('camera')}><Plus size={14} /> Add camera</button>} />}</section></>;
 }
@@ -256,7 +321,8 @@ function RecordModal({ type, customers, onClose, onSave }) {
     {isCamera ? <>
       <Field label="Camera name" name="name" placeholder="e.g. Main entrance" required />
       <div className="form-grid"><Field label="Customer" name="customer_id" as="select"><option value="">Unassigned</option>{customers.map((customer) => <option value={customer.id} key={customer.id}>{customer.business || customer.name}</option>)}</Field><Field label="Connection type" name="source" as="select"><option value="rtsp">RTSP stream</option><option value="onvif">ONVIF device</option><option value="video">Local video file</option><option value="demo">Demo device</option></Field></div>
-      <div className="form-grid"><Field label="Location" name="location" placeholder="e.g. Loading bay" /><Field label="AI monitoring mode" name="ai_mode" as="select"><option value="intrusion">Intrusion detection</option><option value="people_count">People counting</option><option value="vehicle_count">Vehicle counting</option><option value="animal">Animal detection</option><option value="barcode_scan">Barcode scanning</option><option value="health">Camera health</option></Field></div>
+      <Field label="RTSP URL" name="rtsp_url" placeholder="rtsp://username:password@camera-ip:554/stream" />
+      <div className="form-grid"><Field label="Location" name="location" placeholder="e.g. Loading bay" /><Field label="AI monitoring mode" name="ai_mode" as="select"><option value="intrusion">Intrusion detection</option><option value="people_count">People counting</option><option value="vehicle_count">Vehicle counting</option><option value="animal">Animal detection</option><option value="barcode_scan">Barcode scanning</option><option value="warehouse">Warehouse boxes and barcodes</option><option value="health">Camera health</option></Field></div>
     </> : <>
       <Field label="Contact name" name="name" placeholder="e.g. Anil Kumar" required />
       <Field label="Business name" name="business" placeholder="e.g. Green Mart" />

@@ -3,15 +3,30 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+import cv2
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import File, Form, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+try:
+    import zxingcpp
+except ImportError:
+    zxingcpp = None
+
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = None
 
 
 ROOT = Path(__file__).resolve().parent
@@ -63,6 +78,9 @@ def initialize_db() -> None:
                 created_at TEXT NOT NULL
             );
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(cameras)").fetchall()}
+        if "rtsp_url" not in columns:
+            db.execute("ALTER TABLE cameras ADD COLUMN rtsp_url TEXT NOT NULL DEFAULT ''")
 
 
 @asynccontextmanager
@@ -87,8 +105,9 @@ class CameraIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     customer_id: int | None = None
     source: Literal["rtsp", "onvif", "video", "demo"] = "rtsp"
+    rtsp_url: str = Field(default="", max_length=1000)
     location: str = Field(default="", max_length=160)
-    ai_mode: Literal["intrusion", "people_count", "vehicle_count", "animal", "health", "barcode_scan"] = "intrusion"
+    ai_mode: Literal["intrusion", "people_count", "vehicle_count", "animal", "health", "barcode_scan", "warehouse"] = "intrusion"
 
 
 class EventIn(BaseModel):
@@ -165,9 +184,10 @@ def create_camera(payload: CameraIn):
     with connect_db() as db:
         if payload.customer_id is not None and not db.execute("SELECT 1 FROM customers WHERE id=?", (payload.customer_id,)).fetchone():
             raise HTTPException(404, "Customer not found")
-        cur = db.execute("""INSERT INTO cameras(name,customer_id,source,location,ai_mode,created_at)
-                            VALUES(?,?,?,?,?,?)""",
-                         (payload.name.strip(), payload.customer_id, payload.source, payload.location.strip(), payload.ai_mode, utc_now()))
+        cur = db.execute("""INSERT INTO cameras(name,customer_id,source,rtsp_url,location,ai_mode,created_at)
+                            VALUES(?,?,?,?,?,?,?)""",
+                         (payload.name.strip(), payload.customer_id, payload.source, payload.rtsp_url.strip(),
+                          payload.location.strip(), payload.ai_mode, utc_now()))
         return dict(db.execute("SELECT * FROM cameras WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
@@ -204,3 +224,177 @@ def create_event(payload: EventIn):
         cur = db.execute("INSERT INTO events(camera_id,kind,severity,message,created_at) VALUES(?,?,?,?,?)",
                          (payload.camera_id, payload.kind, payload.severity, payload.message.strip(), utc_now()))
         return dict(db.execute("SELECT * FROM events WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+UPLOAD_DIR = DATA_DIR / "demo_uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+DEMO_UPLOADS: dict[str, Path] = {}
+MODEL_LOCK = threading.Lock()
+MODEL_CACHE: dict[str, object] = {}
+
+
+def load_model(model_path: str):
+    if YOLO is None:
+        return None
+    with MODEL_LOCK:
+        if model_path not in MODEL_CACHE:
+            MODEL_CACHE[model_path] = YOLO(model_path)
+    return MODEL_CACHE[model_path]
+
+
+def record_detection(camera_id: int | None, kind: str, severity: str, message: str) -> None:
+    if camera_id is not None:
+        with connect_db() as db:
+            db.execute(
+                "INSERT INTO events(camera_id,kind,severity,message,created_at) VALUES(?,?,?,?,?)",
+                (camera_id, kind, severity, message[:500], utc_now()),
+            )
+
+
+def set_camera_status(camera_id: int | None, status: Literal["online", "offline"]) -> None:
+    if camera_id is None:
+        return
+    with connect_db() as db:
+        db.execute(
+            "UPDATE cameras SET status=?, last_seen=? WHERE id=?",
+            (status, utc_now() if status == "online" else None, camera_id),
+        )
+
+
+@app.post("/api/demos/upload")
+async def upload_demo(
+    file: UploadFile = File(...),
+    camera_id: int | None = Form(default=None),
+    ai_mode: str = Form(default="barcode_scan"),
+):
+    allowed = {".mp4", ".mov", ".avi", ".mkv"}
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in allowed:
+        raise HTTPException(400, "Upload an MP4, MOV, AVI, or MKV video.")
+    if camera_id is not None:
+        with connect_db() as db:
+            if not db.execute("SELECT 1 FROM cameras WHERE id=?", (camera_id,)).fetchone():
+                raise HTTPException(404, "Camera not found")
+
+    demo_id = uuid.uuid4().hex
+    destination = UPLOAD_DIR / f"{demo_id}{suffix}"
+    with destination.open("wb") as output:
+        while chunk := await file.read(1024 * 1024):
+            output.write(chunk)
+    DEMO_UPLOADS[demo_id] = destination
+    return {
+        "demo_id": demo_id,
+        "filename": file.filename,
+        "stream_url": f"/api/demos/{demo_id}/stream?camera_id={camera_id or ''}&ai_mode={ai_mode}",
+    }
+
+
+def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
+    capture = cv2.VideoCapture(source)
+    if not capture.isOpened():
+        set_camera_status(camera_id, "offline")
+        record_detection(camera_id, "camera_offline", "warning", "Could not open the selected video source")
+        return
+
+    set_camera_status(camera_id, "online")
+    person_model = None
+    box_model = None
+    if ai_mode in {"intrusion", "people_count"}:
+        person_model = load_model("yolov8n.pt")
+    box_model_path = os.getenv("VISIONPULSE_BOX_MODEL")
+    if ai_mode in {"barcode_scan", "warehouse"} and box_model_path:
+        box_model = load_model(box_model_path)
+
+    last_detection = 0.0
+    barcode_last_seen: dict[str, float] = {}
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+
+            now = time.time()
+            if now - last_detection >= 1.0:
+                last_detection = now
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                if gray.mean() < 10:
+                    record_detection(camera_id, "camera_black", "warning", "Camera image is black")
+
+                if ai_mode == "barcode_scan" or ai_mode == "warehouse":
+                    if zxingcpp is not None:
+                        for barcode in zxingcpp.read_barcodes(frame):
+                            value = (barcode.text or "").strip()
+                            if not value:
+                                continue
+                            if now - barcode_last_seen.get(value, 0) < 60:
+                                continue
+                            barcode_last_seen[value] = now
+                            record_detection(
+                                camera_id,
+                                "barcode",
+                                "info",
+                                f"Barcode scanned ({barcode.format}): {value}",
+                            )
+
+                if person_model is not None:
+                    result = person_model(frame, classes=[0], conf=0.35, verbose=False)[0]
+                    for box in result.boxes:
+                        x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 70, 255), 2)
+                    if len(result.boxes):
+                        record_detection(
+                            camera_id,
+                            "person",
+                            "critical",
+                            f"{len(result.boxes)} person(s) detected",
+                        )
+
+                if box_model is not None:
+                    result = box_model(frame, conf=0.35, verbose=False)[0]
+                    if len(result.boxes):
+                        for box in result.boxes:
+                            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                            cv2.rectangle(frame, (x1, y1), (x2, y2), (40, 180, 90), 2)
+                        record_detection(
+                            camera_id,
+                            "parcel_box",
+                            "critical",
+                            f"{len(result.boxes)} parcel/box item(s) detected",
+                        )
+
+            ok, encoded = cv2.imencode(".jpg", frame)
+            if not ok:
+                continue
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n" + encoded.tobytes() + b"\r\n"
+            )
+    finally:
+        capture.release()
+        set_camera_status(camera_id, "offline")
+
+
+@app.get("/api/demos/{demo_id}/stream")
+def stream_demo(demo_id: str, camera_id: int | None = None, ai_mode: str = "barcode_scan"):
+    path = DEMO_UPLOADS.get(demo_id)
+    if path is None or not path.is_file():
+        raise HTTPException(404, "Demo video not found")
+    return StreamingResponse(
+        mjpeg_stream(str(path), camera_id, ai_mode),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/api/cameras/{camera_id}/stream")
+def stream_camera(camera_id: int, ai_mode: str | None = None):
+    with connect_db() as db:
+        camera = db.execute("SELECT * FROM cameras WHERE id=?", (camera_id,)).fetchone()
+    if camera is None:
+        raise HTTPException(404, "Camera not found")
+    source = camera["rtsp_url"].strip()
+    if not source:
+        raise HTTPException(400, "This camera has no RTSP URL configured")
+    return StreamingResponse(
+        mjpeg_stream(source, camera_id, ai_mode or camera["ai_mode"]),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
