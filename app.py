@@ -367,6 +367,20 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
                         for box in result.boxes:
                             x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
                             cv2.rectangle(frame, (x1, y1), (x2, y2), (40, 180, 90), 2)
+                            # Bounding-box dimensions are image pixels. Physical
+                            # dimensions require camera calibration and carton depth.
+                            width_px = max(0, x2 - x1)
+                            height_px = max(0, y2 - y1)
+                            cv2.putText(
+                                frame,
+                                f"L {width_px}px x B {height_px}px | H: calibrate | LBH/4500: N/A",
+                                (x1, max(20, y1 - 8)),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.5,
+                                (40, 180, 90),
+                                2,
+                                cv2.LINE_AA,
+                            )
                         record_detection(
                             camera_id,
                             "parcel_box",

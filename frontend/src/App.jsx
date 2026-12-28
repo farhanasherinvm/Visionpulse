@@ -160,7 +160,7 @@ function App() {
           {error && <div className="error-banner"><WifiOff size={16} /><span>{error} Make sure the VisionPulse API is running.</span><button onClick={refresh}>Retry</button></div>}
           {page === 'overview' && <Overview summary={summary} cameras={cameras} events={events} loading={loading} setPage={setPage} openModal={setModal} />}
           {page === 'cameras' && <CamerasPage cameras={filteredCameras} loading={loading} openModal={setModal} onDelete={(camera) => handleDelete('cameras', camera)} />}
-          {page === 'demo' && <DemoPage cameras={cameras} />}
+          {page === 'demo' && <DemoPage cameras={cameras} events={events} />}
           {page === 'customers' && <CustomersPage customers={filteredCustomers} loading={loading} openModal={setModal} onDelete={(customer) => handleDelete('customers', customer)} />}
           {page === 'alerts' && <AlertsPage events={events} loading={loading} />}
         </div>
@@ -222,7 +222,7 @@ function EmptyState({ icon: Icon, title, text, action }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={19} /></div><strong>{title}</strong><p>{text}</p>{action}</div>;
 }
 
-function DemoPage({ cameras }) {
+function DemoPage({ cameras, events }) {
   const [cameraId, setCameraId] = useState('');
   const [aiMode, setAiMode] = useState('warehouse');
   const [file, setFile] = useState(null);
@@ -280,6 +280,9 @@ function DemoPage({ cameras }) {
       <section className="surface demo-preview">
         <div className="section-heading"><div><h2>Live detection preview</h2><p>The server processes the selected source and streams annotated frames.</p></div>{previewUrl && <span className="live-tag"><i /> LIVE</span>}</div>
         {previewUrl ? <img className="demo-image" src={previewUrl} alt="Annotated live warehouse detection preview" /> : <div className="demo-placeholder"><Camera size={34} /><strong>No source selected</strong><span>Upload a video or open an RTSP camera.</span></div>}
+        <div className="table-toolbar"><div><h2>Scanned QR / barcode values</h2><p>Saved detections refresh automatically.</p></div></div>
+        {events.filter((event) => event.kind === 'barcode').slice(0, 10).map((event) => <div className="full-event" key={event.id}><ActivityRow event={event} /><span className="severity-tag info">saved</span></div>)}
+        {!events.some((event) => event.kind === 'barcode') && <p className="demo-note">No codes have been saved yet. Start a scan to see decoded values here.</p>}
       </section>
     </div>
   </>;
