@@ -226,6 +226,8 @@ function DemoPage({ cameras, events }) {
   const [cameraId, setCameraId] = useState('');
   const [aiMode, setAiMode] = useState('warehouse');
   const [file, setFile] = useState(null);
+  const [referenceCm, setReferenceCm] = useState('');
+  const [referencePx, setReferencePx] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -242,6 +244,10 @@ function DemoPage({ cameras, events }) {
     form.append('file', file);
     if (cameraId) form.append('camera_id', cameraId);
     form.append('ai_mode', aiMode);
+    if (referenceCm && referencePx) {
+      form.append('reference_cm', referenceCm);
+      form.append('reference_px', referencePx);
+    }
     try {
       const response = await fetch('/api/demos/upload', { method: 'POST', body: form });
       const body = await response.json();
@@ -260,7 +266,12 @@ function DemoPage({ cameras, events }) {
       setError('Select a registered camera.');
       return;
     }
-    setPreviewUrl(`/api/cameras/${cameraId}/stream?ai_mode=${encodeURIComponent(aiMode)}`);
+    const params = new URLSearchParams({ ai_mode: aiMode });
+    if (referenceCm && referencePx) {
+      params.set('reference_cm', referenceCm);
+      params.set('reference_px', referencePx);
+    }
+    setPreviewUrl(`/api/cameras/${cameraId}/stream?${params}`);
   }
 
   return <>
@@ -270,6 +281,7 @@ function DemoPage({ cameras, events }) {
         <h2>Detection source</h2>
         <div className="form-field"><span>Camera</span><select value={cameraId} onChange={(event) => setCameraId(event.target.value)}><option value="">Demo without registration</option>{cameras.map((camera) => <option key={camera.id} value={camera.id}>{camera.name}</option>)}</select></div>
         <div className="form-field"><span>AI mode</span><select value={aiMode} onChange={(event) => setAiMode(event.target.value)}><option value="warehouse">Warehouse boxes and barcodes</option><option value="barcode_scan">Barcode scanning</option><option value="people_count">People counting</option><option value="intrusion">Camera health and people</option></select></div>
+        {aiMode === 'warehouse' && <><div className="form-grid"><Field label="Known reference length (cm)" type="number" min="0.1" step="0.1" value={referenceCm} onChange={(event) => setReferenceCm(event.target.value)} placeholder="e.g. 10" /><Field label="Same reference in video (pixels)" type="number" min="1" step="1" value={referencePx} onChange={(event) => setReferencePx(event.target.value)} placeholder="e.g. 120" /></div><p className="demo-note">Place a ruler or known-size object beside the carton at the same distance. Measure its pixel length in the video. The detected carton length will then be converted to cm.</p></>}
         <div className="form-field"><span>Provided warehouse video</span><input type="file" accept=".mp4,.mov,.avi,.mkv,video/*" onChange={(event) => setFile(event.target.files?.[0] || null)} /></div>
         <button className="button button-primary" onClick={uploadVideo} disabled={busy}>{busy ? 'Uploading…' : 'Upload and analyze video'}</button>
         <div className="demo-divider"><span>OR</span></div>

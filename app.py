@@ -14,6 +14,7 @@ from typing import Literal
 from urllib.parse import urlencode
 
 import cv2
+import numpy as np
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import File, Form, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -275,6 +276,8 @@ async def upload_demo(
     file: UploadFile = File(...),
     camera_id: int | None = Form(default=None),
     ai_mode: str = Form(default="barcode_scan"),
+    reference_cm: float | None = Form(default=None),
+    reference_px: float | None = Form(default=None),
 ):
     allowed = {".mp4", ".mov", ".avi", ".mkv"}
     suffix = Path(file.filename or "").suffix.lower()
@@ -292,6 +295,8 @@ async def upload_demo(
             output.write(chunk)
     DEMO_UPLOADS[demo_id] = destination
     stream_params = {"ai_mode": ai_mode}
+    if reference_cm and reference_px and reference_cm > 0 and reference_px > 0:
+        stream_params.update({"reference_cm": str(reference_cm), "reference_px": str(reference_px)})
     if camera_id is not None:
         stream_params["camera_id"] = str(camera_id)
     return {
@@ -301,7 +306,8 @@ async def upload_demo(
     }
 
 
-def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
+def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str,
+                 reference_cm: float | None = None, reference_px: float | None = None):
     capture = cv2.VideoCapture(source)
     if not capture.isOpened():
         set_camera_status(camera_id, "offline")
@@ -371,9 +377,12 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
                             # dimensions require camera calibration and carton depth.
                             width_px = max(0, x2 - x1)
                             height_px = max(0, y2 - y1)
+                            length_text = f"L {width_px}px"
+                            if reference_cm and reference_px and reference_cm > 0 and reference_px > 0:
+                                length_text = f"L {width_px * reference_cm / reference_px:.1f} cm"
                             cv2.putText(
                                 frame,
-                                f"L {width_px}px x B {height_px}px | H: calibrate | LBH/4500: N/A",
+                                f"{length_text} x B {height_px}px | H: calibrate | LBH/4500: N/A",
                                 (x1, max(20, y1 - 8)),
                                 cv2.FONT_HERSHEY_SIMPLEX,
                                 0.5,
@@ -386,6 +395,31 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
                             "parcel_box",
                             "critical",
                             f"{len(result.boxes)} parcel/box item(s) detected",
+                        )
+                elif ai_mode == "warehouse":
+                    # Lightweight fallback for high-contrast cartoon/demo boxes
+                    # when no trained parcel model is configured. This reports
+                    # the visible image length in pixels, not physical cm.
+                    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+                    yellow = cv2.inRange(hsv, (18, 90, 75), (42, 255, 255))
+                    yellow = cv2.morphologyEx(yellow, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+                    contours, _ = cv2.findContours(yellow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    candidates = [c for c in contours if cv2.contourArea(c) > frame.shape[0] * frame.shape[1] * 0.01]
+                    if candidates:
+                        x, y, width_px, height_px = cv2.boundingRect(max(candidates, key=cv2.contourArea))
+                        cv2.rectangle(frame, (x, y), (x + width_px, y + height_px), (40, 180, 90), 3)
+                        length_text = f"L {width_px}px"
+                        if reference_cm and reference_px and reference_cm > 0 and reference_px > 0:
+                            length_text = f"L {width_px * reference_cm / reference_px:.1f} cm"
+                        cv2.putText(
+                            frame,
+                            f"Carton candidate | {length_text}",
+                            (x, max(28, y - 10)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65,
+                            (40, 180, 90),
+                            2,
+                            cv2.LINE_AA,
                         )
 
             ok, encoded = cv2.imencode(".jpg", frame)
@@ -401,18 +435,20 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str):
 
 
 @app.get("/api/demos/{demo_id}/stream")
-def stream_demo(demo_id: str, camera_id: int | None = None, ai_mode: str = "barcode_scan"):
+def stream_demo(demo_id: str, camera_id: int | None = None, ai_mode: str = "barcode_scan",
+                reference_cm: float | None = None, reference_px: float | None = None):
     path = DEMO_UPLOADS.get(demo_id)
     if path is None or not path.is_file():
         raise HTTPException(404, "Demo video not found")
     return StreamingResponse(
-        mjpeg_stream(str(path), camera_id, ai_mode),
+        mjpeg_stream(str(path), camera_id, ai_mode, reference_cm, reference_px),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
 
 @app.get("/api/cameras/{camera_id}/stream")
-def stream_camera(camera_id: int, ai_mode: str | None = None):
+def stream_camera(camera_id: int, ai_mode: str | None = None,
+                  reference_cm: float | None = None, reference_px: float | None = None):
     with connect_db() as db:
         camera = db.execute("SELECT * FROM cameras WHERE id=?", (camera_id,)).fetchone()
     if camera is None:
@@ -421,6 +457,6 @@ def stream_camera(camera_id: int, ai_mode: str | None = None):
     if not source:
         raise HTTPException(400, "This camera has no RTSP URL configured")
     return StreamingResponse(
-        mjpeg_stream(source, camera_id, ai_mode or camera["ai_mode"]),
+        mjpeg_stream(source, camera_id, ai_mode or camera["ai_mode"], reference_cm, reference_px),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
