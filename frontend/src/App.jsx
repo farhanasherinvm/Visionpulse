@@ -215,7 +215,8 @@ function CameraRow({ camera, compact = false, onDelete }) {
 
 function ActivityRow({ event }) {
   const critical = event.severity === 'critical';
-  return <div className="activity-row"><div className={`activity-icon ${critical ? 'critical' : 'warning'}`}>{critical ? <ShieldAlert size={15} /> : <Activity size={15} />}</div><div className="activity-copy"><strong>{event.message}</strong><span>{event.camera_name || 'System'} · {formatTime(event.created_at)}</span></div><ArrowRight className="activity-arrow" size={14} /></div>;
+  const barcodeMatch = event.kind === 'barcode' ? event.message.match(/^Barcode scanned \(([^)]+)\):\s*([\s\S]*)$/) : null;
+  return <div className={`activity-row ${barcodeMatch ? 'barcode-event-row' : ''}`}><div className={`activity-icon ${critical ? 'critical' : 'warning'}`}>{critical ? <ShieldAlert size={15} /> : <Activity size={15} />}</div><div className="activity-copy">{barcodeMatch ? <><strong>{barcodeMatch[1]} detected</strong><code className="barcode-value">{barcodeMatch[2]}</code></> : <strong>{event.message}</strong>}<span>{event.camera_name || 'System'} · {formatTime(event.created_at)}</span></div><ArrowRight className="activity-arrow" size={14} /></div>;
 }
 
 function EmptyState({ icon: Icon, title, text, action }) {
