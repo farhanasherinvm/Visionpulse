@@ -59,9 +59,16 @@ function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextSummary, nextCameras, nextCustomers, nextEvents, nextBarcodeEvents] = await Promise.all([
-        api('/api/summary'), api('/api/cameras'), api('/api/customers'), api('/api/events?limit=100'), api('/api/barcodes?limit=500'),
+      const [nextSummary, nextCameras, nextCustomers, nextEvents] = await Promise.all([
+        api('/api/summary'), api('/api/cameras'), api('/api/customers'), api('/api/events?limit=200'),
       ]);
+      let nextBarcodeEvents;
+      try {
+        nextBarcodeEvents = await api('/api/barcodes?limit=500');
+      } catch {
+        // Keep scan history available while an older deployment lacks the dedicated endpoint.
+        nextBarcodeEvents = nextEvents.filter((event) => event.kind === 'barcode');
+      }
       setSummary(nextSummary);
       setCameras(nextCameras);
       setCustomers(nextCustomers);
