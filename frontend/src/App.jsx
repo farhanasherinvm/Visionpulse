@@ -50,6 +50,7 @@ function App() {
   const [cameras, setCameras] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [events, setEvents] = useState([]);
+  const [barcodeEvents, setBarcodeEvents] = useState([]);
   const [modal, setModal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -58,13 +59,14 @@ function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextSummary, nextCameras, nextCustomers, nextEvents] = await Promise.all([
-        api('/api/summary'), api('/api/cameras'), api('/api/customers'), api('/api/events?limit=100'),
+      const [nextSummary, nextCameras, nextCustomers, nextEvents, nextBarcodeEvents] = await Promise.all([
+        api('/api/summary'), api('/api/cameras'), api('/api/customers'), api('/api/events?limit=100'), api('/api/barcodes?limit=500'),
       ]);
       setSummary(nextSummary);
       setCameras(nextCameras);
       setCustomers(nextCustomers);
       setEvents(nextEvents);
+      setBarcodeEvents(nextBarcodeEvents);
       setError('');
     } catch (requestError) {
       setError(requestError.message || 'Could not connect to VisionPulse.');
@@ -160,7 +162,7 @@ function App() {
           {error && <div className="error-banner"><WifiOff size={16} /><span>{error} Make sure the VisionPulse API is running.</span><button onClick={refresh}>Retry</button></div>}
           {page === 'overview' && <Overview summary={summary} cameras={cameras} events={events} loading={loading} setPage={setPage} openModal={setModal} />}
           {page === 'cameras' && <CamerasPage cameras={filteredCameras} loading={loading} openModal={setModal} onDelete={(camera) => handleDelete('cameras', camera)} />}
-          {page === 'demo' && <DemoPage cameras={cameras} events={events} />}
+          {page === 'demo' && <DemoPage cameras={cameras} barcodeEvents={barcodeEvents} />}
           {page === 'customers' && <CustomersPage customers={filteredCustomers} loading={loading} openModal={setModal} onDelete={(customer) => handleDelete('customers', customer)} />}
           {page === 'alerts' && <AlertsPage events={events} loading={loading} />}
         </div>
@@ -223,7 +225,7 @@ function EmptyState({ icon: Icon, title, text, action }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={19} /></div><strong>{title}</strong><p>{text}</p>{action}</div>;
 }
 
-function DemoPage({ cameras, events }) {
+function DemoPage({ cameras, barcodeEvents }) {
   const [cameraId, setCameraId] = useState('');
   const [aiMode, setAiMode] = useState('warehouse');
   const [file, setFile] = useState(null);
@@ -293,12 +295,31 @@ function DemoPage({ cameras, events }) {
       <section className="surface demo-preview">
         <div className="section-heading"><div><h2>Live detection preview</h2><p>The server processes the selected source and streams annotated frames.</p></div>{previewUrl && <span className="live-tag"><i /> LIVE</span>}</div>
         {previewUrl ? <img className="demo-image" src={previewUrl} alt="Annotated live warehouse detection preview" /> : <div className="demo-placeholder"><Camera size={34} /><strong>No source selected</strong><span>Upload a video or open an RTSP camera.</span></div>}
-        <div className="table-toolbar"><div><h2>Scanned QR / barcode values</h2><p>Saved detections refresh automatically.</p></div></div>
-        {events.filter((event) => event.kind === 'barcode').slice(0, 10).map((event) => <div className="full-event" key={event.id}><ActivityRow event={event} /><span className="severity-tag info">saved</span></div>)}
-        {!events.some((event) => event.kind === 'barcode') && <p className="demo-note">No codes have been saved yet. Start a scan to see decoded values here.</p>}
       </section>
     </div>
+    <BarcodeHistory events={barcodeEvents} />
   </>;
+}
+
+function BarcodeHistory({ events }) {
+  function details(message = '') {
+    const match = message.match(/^Barcode scanned \(([^)]+)\):\s*([\s\S]*)$/);
+    return match ? { format: match[1], value: match[2] } : { format: 'Barcode / QR', value: message };
+  }
+  return <section className="surface data-surface barcode-history">
+    <div className="table-toolbar"><div><h2>Saved QR / barcode scans <span className="count-chip">{events.length}</span></h2><p>Scan values are stored in VisionPulse and refresh automatically.</p></div><span className="live-tag"><i /> AUTO REFRESH</span></div>
+    <div className="barcode-table-head"><span>CODE TYPE</span><span>DECODED VALUE</span><span>CAMERA</span><span>SCANNED AT</span></div>
+    {events.map((event) => {
+      const code = details(event.message);
+      return <div className="barcode-table-row" key={event.id}>
+        <span><span className="code-format-pill">{code.format}</span></span>
+        <code className="barcode-table-value">{code.value}</code>
+        <span>{event.camera_name || 'Video demo'}</span>
+        <span>{formatTime(event.created_at)}</span>
+      </div>;
+    })}
+    {!events.length && <div className="barcode-history-empty">No scans saved yet. Start a barcode scan to build the history.</div>}
+  </section>;
 }
 
 function CamerasPage({ cameras, loading, openModal, onDelete }) {

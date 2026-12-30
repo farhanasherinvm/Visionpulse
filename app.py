@@ -227,6 +227,14 @@ def list_events(limit: int = Query(default=50, ge=1, le=200)):
                   ORDER BY e.created_at DESC, e.id DESC LIMIT ?""", (limit,))
 
 
+@app.get("/api/barcodes")
+def list_barcodes(limit: int = Query(default=500, ge=1, le=2000)):
+    return rows("""SELECT e.*, c.name AS camera_name FROM events e
+                  LEFT JOIN cameras c ON c.id=e.camera_id
+                  WHERE e.kind='barcode'
+                  ORDER BY e.created_at DESC, e.id DESC LIMIT ?""", (limit,))
+
+
 @app.post("/api/events", status_code=201)
 def create_event(payload: EventIn):
     with connect_db() as db:
