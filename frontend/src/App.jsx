@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, ArrowRight, ArrowUpRight, Bell, Camera,
   Check, ChevronDown, CircleHelp, Clock3, LayoutDashboard, MapPin,
-  MoreHorizontal, Plus, Search, Settings2, ShieldAlert, ShieldCheck,
+  MoreHorizontal, Plus, Search, Settings2, ShieldAlert, ShieldCheck, ScanLine,
   Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 
@@ -10,6 +10,7 @@ const navigation = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'cameras', label: 'Cameras', icon: Camera },
   { id: 'demo', label: 'Live demo', icon: Wifi },
+  { id: 'scans', label: 'Scan history', icon: ScanLine },
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'alerts', label: 'Alerts', icon: Bell },
 ];
@@ -169,7 +170,8 @@ function App() {
           {error && <div className="error-banner"><WifiOff size={16} /><span>{error} Make sure the VisionPulse API is running.</span><button onClick={refresh}>Retry</button></div>}
           {page === 'overview' && <Overview summary={summary} cameras={cameras} events={events} loading={loading} setPage={setPage} openModal={setModal} />}
           {page === 'cameras' && <CamerasPage cameras={filteredCameras} loading={loading} openModal={setModal} onDelete={(camera) => handleDelete('cameras', camera)} />}
-          {page === 'demo' && <DemoPage cameras={cameras} barcodeEvents={barcodeEvents} />}
+          {page === 'demo' && <DemoPage cameras={cameras} barcodeEvents={barcodeEvents} setPage={setPage} />}
+          {page === 'scans' && <BarcodeHistoryPage events={barcodeEvents} />}
           {page === 'customers' && <CustomersPage customers={filteredCustomers} loading={loading} openModal={setModal} onDelete={(customer) => handleDelete('customers', customer)} />}
           {page === 'alerts' && <AlertsPage events={events} loading={loading} />}
         </div>
@@ -232,7 +234,7 @@ function EmptyState({ icon: Icon, title, text, action }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={19} /></div><strong>{title}</strong><p>{text}</p>{action}</div>;
 }
 
-function DemoPage({ cameras, barcodeEvents }) {
+function DemoPage({ cameras, barcodeEvents, setPage }) {
   const [cameraId, setCameraId] = useState('');
   const [aiMode, setAiMode] = useState('warehouse');
   const [file, setFile] = useState(null);
@@ -304,29 +306,28 @@ function DemoPage({ cameras, barcodeEvents }) {
         {previewUrl ? <img className="demo-image" src={previewUrl} alt="Annotated live warehouse detection preview" /> : <div className="demo-placeholder"><Camera size={34} /><strong>No source selected</strong><span>Upload a video or open an RTSP camera.</span></div>}
       </section>
     </div>
-    <BarcodeHistory events={barcodeEvents} />
+    <div className="last-scan-summary"><div><span>Latest scan time</span><strong>{barcodeEvents.length ? formatTime(barcodeEvents[0].created_at) : 'No scans yet'}</strong></div><button className="button button-secondary button-small" onClick={() => setPage('scans')}>View saved scan details <ArrowRight size={14} /></button></div>
   </>;
 }
 
-function BarcodeHistory({ events }) {
+function BarcodeHistoryPage({ events }) {
   function details(message = '') {
     const match = message.match(/^Barcode scanned \(([^)]+)\):\s*([\s\S]*)$/);
     return match ? { format: match[1], value: match[2] } : { format: 'Barcode / QR', value: message };
   }
-  return <section className="surface data-surface barcode-history">
-    <div className="table-toolbar"><div><h2>Saved QR / barcode scans <span className="count-chip">{events.length}</span></h2><p>Scan values are stored in VisionPulse and refresh automatically.</p></div><span className="live-tag"><i /> AUTO REFRESH</span></div>
-    <div className="barcode-table-head"><span>CODE TYPE</span><span>DECODED VALUE</span><span>CAMERA</span><span>SCANNED AT</span></div>
+  return <><PageHeading eyebrow="DETECTION RECORDS" title="Scan history" description="Full QR and barcode values saved by VisionPulse." /><section className="surface data-surface barcode-history">
+    <div className="table-toolbar"><div><h2>Saved scans <span className="count-chip">{events.length}</span></h2><p>Newest scans appear first. This list refreshes automatically.</p></div><span className="live-tag"><i /> AUTO REFRESH</span></div>
+    <div className="barcode-table-head"><span>CODE TYPE</span><span>FULL SCANNED VALUE</span><span>SCANNED AT</span></div>
     {events.map((event) => {
       const code = details(event.message);
       return <div className="barcode-table-row" key={event.id}>
         <span><span className="code-format-pill">{code.format}</span></span>
         <code className="barcode-table-value">{code.value}</code>
-        <span>{event.camera_name || 'Video demo'}</span>
         <span>{formatTime(event.created_at)}</span>
       </div>;
     })}
     {!events.length && <div className="barcode-history-empty">No scans saved yet. Start a barcode scan to build the history.</div>}
-  </section>;
+  </section></>;
 }
 
 function CamerasPage({ cameras, loading, openModal, onDelete }) {
