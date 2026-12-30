@@ -18,6 +18,7 @@ if not exist "frontend\node_modules\.bin\vite.cmd" (
 
 set "VISIONPULSE_DATA_DIR=%~dp0demo_data"
 set "VISIONPULSE_DEMO_MODE=1"
+set "VISIONPULSE_AUTH_DISABLED=1"
 ".venv\Scripts\python.exe" seed_demo.py
 if errorlevel 1 (
     echo Could not prepare the demo data.
