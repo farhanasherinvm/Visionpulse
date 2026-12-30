@@ -321,7 +321,7 @@ function DemoPage({ cameras, barcodeEvents, setPage }) {
         <div className="demo-divider"><span>OR</span></div>
         <button className="button button-secondary" onClick={openCamera}>Open registered RTSP camera</button>
         {error && <div className="form-error">{error}</div>}
-        <p className="demo-note">Warehouse box recognition requires a trained parcel-box model. Set VISIONPULSE_BOX_MODEL to the model weight file; barcode scanning works without it.</p>
+        <p className="demo-note">Carton detection needs a trained model. Configure VISIONPULSE_BOX_MODEL for local weights or ROBOFLOW_API_KEY for the optional hosted model. Hosted inference sends video frames to Roboflow and may use credits. Barcode scanning works without either.</p>
       </section>
       <section className="surface demo-preview">
         <div className="section-heading"><div><h2>Live detection preview</h2><p>The server processes the selected source and streams annotated frames.</p></div>{previewUrl && <span className="live-tag"><i /> LIVE</span>}</div>

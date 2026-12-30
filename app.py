@@ -31,6 +31,12 @@ try:
 except ImportError:
     YOLO = None
 
+try:
+    from inference_sdk import InferenceConfiguration, InferenceHTTPClient
+except ImportError:
+    InferenceConfiguration = None
+    InferenceHTTPClient = None
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv("VISIONPULSE_DATA_DIR", ROOT / "data"))
@@ -250,6 +256,7 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DEMO_UPLOADS: dict[str, Path] = {}
 MODEL_LOCK = threading.Lock()
 MODEL_CACHE: dict[str, object] = {}
+ROBOFLOW_CLIENTS: dict[str, object] = {}
 
 
 def load_model(model_path: str):
@@ -259,6 +266,18 @@ def load_model(model_path: str):
         if model_path not in MODEL_CACHE:
             MODEL_CACHE[model_path] = YOLO(model_path)
     return MODEL_CACHE[model_path]
+
+
+def load_roboflow_client(api_key: str):
+    if InferenceHTTPClient is None or InferenceConfiguration is None:
+        return None
+    with MODEL_LOCK:
+        if api_key not in ROBOFLOW_CLIENTS:
+            ROBOFLOW_CLIENTS[api_key] = InferenceHTTPClient(
+                api_url="https://serverless.roboflow.com",
+                api_key=api_key,
+            ).configure(InferenceConfiguration(api_key_transport="header"))
+        return ROBOFLOW_CLIENTS[api_key]
 
 
 def record_detection(camera_id: int | None, kind: str, severity: str, message: str) -> None:
@@ -330,9 +349,15 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str,
     box_model_path = os.getenv("VISIONPULSE_BOX_MODEL")
     if ai_mode in {"barcode_scan", "warehouse"} and box_model_path:
         box_model = load_model(box_model_path)
+    roboflow_client = None
+    roboflow_model_id = os.getenv("VISIONPULSE_ROBOFLOW_BOX_MODEL", "cardboard-box-u35qd-eheqh/1")
+    roboflow_key = os.getenv("ROBOFLOW_API_KEY", "").strip()
+    if ai_mode == "warehouse" and box_model is None and roboflow_key:
+        roboflow_client = load_roboflow_client(roboflow_key)
 
     last_detection = 0.0
     barcode_last_seen: dict[str, float] = {}
+    model_error_recorded = False
     try:
         while True:
             ok, frame = capture.read()
@@ -404,6 +429,49 @@ def mjpeg_stream(source: str | int, camera_id: int | None, ai_mode: str,
                             "critical",
                             f"{len(result.boxes)} parcel/box item(s) detected",
                         )
+                elif roboflow_client is not None:
+                    try:
+                        result = roboflow_client.infer(frame, model_id=roboflow_model_id)
+                        predictions = result.get("predictions", []) if isinstance(result, dict) else []
+                        for prediction in predictions:
+                            center_x = float(prediction.get("x", 0))
+                            center_y = float(prediction.get("y", 0))
+                            width_px = float(prediction.get("width", 0))
+                            height_px = float(prediction.get("height", 0))
+                            x1 = max(0, int(center_x - width_px / 2))
+                            y1 = max(0, int(center_y - height_px / 2))
+                            x2 = min(frame.shape[1] - 1, int(center_x + width_px / 2))
+                            y2 = min(frame.shape[0] - 1, int(center_y + height_px / 2))
+                            if x2 <= x1 or y2 <= y1:
+                                continue
+                            confidence = float(prediction.get("confidence", 0))
+                            cv2.rectangle(frame, (x1, y1), (x2, y2), (40, 180, 90), 3)
+                            cv2.putText(
+                                frame,
+                                f"Carton {confidence:.0%}",
+                                (x1, max(24, y1 - 8)),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.65,
+                                (40, 180, 90),
+                                2,
+                                cv2.LINE_AA,
+                            )
+                        if predictions:
+                            record_detection(
+                                camera_id,
+                                "parcel_box",
+                                "critical",
+                                f"{len(predictions)} carton(s) detected",
+                            )
+                    except Exception:
+                        if not model_error_recorded:
+                            record_detection(
+                                camera_id,
+                                "box_model_error",
+                                "warning",
+                                "Remote carton model request failed; check Roboflow API key and model access",
+                            )
+                            model_error_recorded = True
                 elif ai_mode == "warehouse":
                     # Lightweight fallback for high-contrast cartoon/demo boxes
                     # when no trained parcel model is configured. This reports

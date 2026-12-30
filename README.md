@@ -37,6 +37,10 @@ The dashboard is an early local prototype. It does not yet include user authenti
 
 For warehouse barcode scanning, install the updated requirements and set `VISIONPULSE_AI_MODE=barcode_scan` in the same Command Prompt before starting the proof of concept. ZXing-C++ decodes visible 1D/2D barcode values; each value is sent as an informational dashboard event and optional Telegram alert, with a per-code cooldown. This reads codes from camera frames but does not yet maintain inventory quantities or track cartons moving through a line.
 
+### Carton detection
+
+Warehouse mode can use either a local trained YOLO model (`VISIONPULSE_BOX_MODEL` points to its `.pt` file) or the optional hosted Roboflow cardboard-box model. For hosted inference, set `ROBOFLOW_API_KEY` on the server; the app uses model `cardboard-box-u35qd-eheqh/1` unless `VISIONPULSE_ROBOFLOW_BOX_MODEL` overrides it. Keep the API key in the server environment, not in frontend code. Hosted mode sends sampled video frames to Roboflow and may use inference credits. Confirm the client permits this data processing before enabling it. Validate predictions on the target CCTV footage before relying on detections.
+
 ```bat
 set "VISIONPULSE_AI_MODE=barcode_scan"
 set "VISIONPULSE_CAMERA_SOURCE=0"

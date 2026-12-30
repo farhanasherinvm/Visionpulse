@@ -3,3 +3,4 @@ uvicorn[standard]==0.41.0
 python-multipart==0.0.20
 opencv-python-headless==5.1.0.95
 zxing-cpp==3.2.2
+inference-sdk>=0.9.0
