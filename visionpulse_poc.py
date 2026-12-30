@@ -17,6 +17,8 @@ except ImportError:
 # Tip: use the camera's SUB stream (low resolution) to save CPU for person mode.
 #RTSP_URL = "rtsp://user :password@192.168.1.10:554/Streaming/Channels/102"
 DASHBOARD_URL = os.getenv("VISIONPULSE_API_URL", "http://127.0.0.1:8000").rstrip("/")
+API_TOKEN = os.getenv("VISIONPULSE_AGENT_API_TOKEN", "").strip()
+API_HEADERS = {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
 CAMERA_ID = os.getenv("VISIONPULSE_CAMERA_ID")
 AI_MODE = os.getenv("VISIONPULSE_AI_MODE", "intrusion").strip().lower()
 TELEGRAM_BOT_TOKEN = os.getenv("VISIONPULSE_TELEGRAM_BOT_TOKEN")
@@ -47,7 +49,7 @@ def report_camera_status(status):
     try:
         response = requests.patch(
             f"{DASHBOARD_URL}/api/cameras/{CAMERA_ID}/status",
-            params={"status": status}, timeout=3,
+            params={"status": status}, headers=API_HEADERS, timeout=3,
         )
         response.raise_for_status()
     except requests.RequestException as exc:
@@ -124,7 +126,7 @@ def send_alert(kind, message, frame=None, cooldown_key=None, severity=None):
                 "severity": severity or ("warning" if kind.startswith("camera_") else "critical"),
                 "message": message,
             },
-            timeout=3,
+            headers=API_HEADERS, timeout=3,
         )
         response.raise_for_status()
     except requests.RequestException as exc:

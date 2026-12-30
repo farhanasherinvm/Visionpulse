@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, ArrowRight, ArrowUpRight, Bell, Camera,
   Check, ChevronDown, CircleHelp, Clock3, LayoutDashboard, MapPin,
-  MoreHorizontal, Plus, Search, Settings2, ShieldAlert, ShieldCheck, ScanLine,
+  LogOut, MoreHorizontal, Plus, Search, Settings2, ShieldAlert, ShieldCheck, ScanLine,
   Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 
@@ -29,7 +29,9 @@ async function api(path, options = {}) {
   if (!response.ok) {
     let body = {};
     try { body = await response.json(); } catch { /* Empty response. */ }
-    throw new Error(body.detail || `Request failed (${response.status})`);
+    const requestError = new Error(body.detail || `Request failed (${response.status})`);
+    requestError.status = response.status;
+    throw requestError;
   }
   if (response.status === 204) return null;
   return response.json();
@@ -52,6 +54,11 @@ function initials(name = 'VisionPulse') {
 
 function App() {
   const [page, setPage] = useState('overview');
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [username, setUsername] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
   const [summary, setSummary] = useState(null);
   const [cameras, setCameras] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -83,16 +90,35 @@ function App() {
       setError('');
     } catch (requestError) {
       setError(requestError.message || 'Could not connect to VisionPulse.');
+      if (requestError.status === 401) setAuthenticated(false);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    let active = true;
+    api('/api/auth/me')
+      .then((session) => {
+        if (!active) return;
+        setAuthenticated(true);
+        setUsername(session.username || 'Administrator');
+      })
+      .catch((requestError) => {
+        if (!active) return;
+        setAuthenticated(false);
+        if (requestError.status !== 401) setAuthError(requestError.message);
+      })
+      .finally(() => { if (active) setAuthLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (authLoading || !authenticated) return undefined;
     refresh();
     const timer = window.setInterval(refresh, 15000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [authLoading, authenticated, refresh]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -133,7 +159,35 @@ function App() {
     }
   }
 
+  async function handleLogin(credentials) {
+    setLoginBusy(true);
+    setAuthError('');
+    try {
+      const session = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(credentials) });
+      setUsername(session.username || credentials.username);
+      setAuthenticated(true);
+      setError('');
+    } catch (requestError) {
+      setAuthError(requestError.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* Clear the client view even if the request fails. */ }
+    setAuthenticated(false);
+    setUsername('');
+    setSummary(null);
+    setCameras([]);
+    setCustomers([]);
+    setEvents([]);
+    setBarcodeEvents([]);
+  }
+
   const pageTitle = navigation.find((item) => item.id === page)?.label || 'Overview';
+  if (authLoading) return <div className="auth-loading">Loading VisionPulse…</div>;
+  if (!authenticated) return <LoginPage error={authError} busy={loginBusy} onLogin={handleLogin} />;
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -157,7 +211,7 @@ function App() {
         </nav>
         <div className="sidebar-spacer" />
         <div className="sidebar-help"><div className="help-icon"><CircleHelp size={17} /></div><div><strong>Need a hand?</strong><span>Visit the help center</span></div><ArrowRight size={14} /></div>
-        <div className="profile-row"><div className="profile-avatar">VP</div><div className="profile-copy"><strong>VisionPulse Dealer</strong><span>Basic plan</span></div><MoreHorizontal size={18} /></div>
+        <div className="profile-row"><div className="profile-avatar">{initials(username || 'Admin')}</div><div className="profile-copy"><strong>{username || 'Administrator'}</strong><span>Signed in</span></div><button className="profile-logout" onClick={handleLogout} aria-label="Sign out" title="Sign out"><LogOut size={16} /></button></div>
       </aside>
 
       <main className="main-area">

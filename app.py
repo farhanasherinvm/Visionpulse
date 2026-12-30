@@ -1,7 +1,12 @@
 """VisionPulse dealer dashboard API and local web application."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
+import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -15,9 +20,9 @@ from urllib.parse import urlencode
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi import File, Form, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -106,7 +111,83 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="VisionPulse", version="0.1.0", lifespan=lifespan)
+AUTH_DISABLED = os.getenv("VISIONPULSE_AUTH_DISABLED") == "1"
+SESSION_COOKIE = "visionpulse_session"
+SESSION_TTL_SECONDS = 12 * 60 * 60
+AGENT_PATHS = {("POST", "/api/events")}
+
+app = FastAPI(
+    title="VisionPulse",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url="/docs" if os.getenv("VISIONPULSE_EXPOSE_API_DOCS") == "1" else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if os.getenv("VISIONPULSE_EXPOSE_API_DOCS") == "1" else None,
+)
+
+
+def auth_configuration() -> tuple[str, str, str] | None:
+    username = os.getenv("VISIONPULSE_ADMIN_USERNAME", "").strip()
+    password = os.getenv("VISIONPULSE_ADMIN_PASSWORD", "")
+    secret = os.getenv("VISIONPULSE_SESSION_SECRET", "")
+    if not username or len(password) < 12 or len(secret) < 32:
+        return None
+    return username, password, secret
+
+
+def session_token(username: str, secret: str) -> str:
+    expires = int(time.time()) + SESSION_TTL_SECONDS
+    payload = base64.urlsafe_b64encode(f"{username}\n{expires}".encode()).decode().rstrip("=")
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def session_username(token: str | None, secret: str) -> str | None:
+    if not token or "." not in token:
+        return None
+    payload, signature = token.rsplit(".", 1)
+    expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        padded = payload + "=" * (-len(payload) % 4)
+        username, expires = base64.urlsafe_b64decode(padded).decode().split("\n", 1)
+        if int(expires) < int(time.time()):
+            return None
+        return username
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def secure_cookie(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+
+
+@app.middleware("http")
+async def require_authentication(request: Request, call_next):
+    path = request.url.path
+    public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
+    if AUTH_DISABLED or not path.startswith("/api/") or path in public_paths or request.method == "OPTIONS":
+        return await call_next(request)
+
+    agent_token = os.getenv("VISIONPULSE_AGENT_API_TOKEN", "")
+    agent_path = (request.method, path) in AGENT_PATHS or (
+        request.method == "PATCH" and re.fullmatch(r"/api/cameras/\d+/status", path) is not None
+    )
+    supplied_agent_token = request.headers.get("authorization", "")
+    if agent_path and agent_token and hmac.compare_digest(supplied_agent_token, f"Bearer {agent_token}"):
+        return await call_next(request)
+
+    config = auth_configuration()
+    if config is None:
+        return JSONResponse({"detail": "Administrator login is not configured on the server."}, status_code=503)
+    username = session_username(request.cookies.get(SESSION_COOKIE), config[2])
+    if username is None:
+        return JSONResponse({"detail": "Please sign in to continue."}, status_code=401)
+    request.state.username = username
+    return await call_next(request)
+
+
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="frontend-assets")
 
@@ -134,9 +215,55 @@ class EventIn(BaseModel):
     message: str = Field(min_length=1, max_length=500)
 
 
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=256)
+
+
 def rows(sql: str, params: tuple = ()) -> list[dict]:
     with connect_db() as db:
         return [dict(row) for row in db.execute(sql, params).fetchall()]
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    if AUTH_DISABLED:
+        return {"authenticated": True, "username": "Demo user"}
+    config = auth_configuration()
+    if config is None:
+        raise HTTPException(503, "Administrator login is not configured on the server.")
+    username = session_username(request.cookies.get(SESSION_COOKIE), config[2])
+    if username is None:
+        raise HTTPException(401, "Please sign in to continue.")
+    return {"authenticated": True, "username": username}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: LoginIn, request: Request, response: Response):
+    if AUTH_DISABLED:
+        return {"authenticated": True, "username": "Demo user"}
+    config = auth_configuration()
+    if config is None:
+        raise HTTPException(503, "Set VISIONPULSE_ADMIN_USERNAME, VISIONPULSE_ADMIN_PASSWORD (12+ characters), and VISIONPULSE_SESSION_SECRET (32+ characters) in the server environment.")
+    username, password, secret = config
+    if not (hmac.compare_digest(payload.username, username) and hmac.compare_digest(payload.password, password)):
+        raise HTTPException(401, "Username or password is incorrect.")
+    response.set_cookie(
+        SESSION_COOKIE,
+        session_token(username, secret),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=secure_cookie(request),
+        samesite="lax",
+        path="/",
+    )
+    return {"authenticated": True, "username": username}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=secure_cookie(request), httponly=True, samesite="lax")
+    return {"authenticated": False}
 
 
 @app.get("/")
