@@ -41,6 +41,11 @@ function formatTime(value) {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function formatFileSize(bytes = 0) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function initials(name = 'VisionPulse') {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('');
 }
@@ -242,6 +247,7 @@ function DemoPage({ cameras, barcodeEvents, setPage }) {
   const [referencePx, setReferencePx] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
 
   async function uploadVideo(event) {
@@ -252,6 +258,7 @@ function DemoPage({ cameras, barcodeEvents, setPage }) {
     }
     setBusy(true);
     setError('');
+    setUploadProgress(0);
     const form = new FormData();
     form.append('file', file);
     if (cameraId) form.append('camera_id', cameraId);
@@ -261,9 +268,22 @@ function DemoPage({ cameras, barcodeEvents, setPage }) {
       form.append('reference_px', referencePx);
     }
     try {
-      const response = await fetch('/api/demos/upload', { method: 'POST', body: form });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || 'Could not upload the video.');
+      const body = await new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('POST', '/api/demos/upload');
+        request.upload.onprogress = (progressEvent) => {
+          if (progressEvent.lengthComputable) setUploadProgress(Math.round(progressEvent.loaded / progressEvent.total * 100));
+        };
+        request.onload = () => {
+          let result = {};
+          try { result = JSON.parse(request.responseText); } catch { /* Report the HTTP status below. */ }
+          if (request.status >= 200 && request.status < 300) resolve(result);
+          else reject(new Error(result.detail || `Upload failed (${request.status}).`));
+        };
+        request.onerror = () => reject(new Error('Upload connection failed. Check the connection and try again.'));
+        request.onabort = () => reject(new Error('Upload was cancelled.'));
+        request.send(form);
+      });
       setPreviewUrl(body.stream_url);
     } catch (uploadError) {
       setError(uploadError.message);
@@ -294,8 +314,10 @@ function DemoPage({ cameras, barcodeEvents, setPage }) {
         <div className="form-field"><span>Camera</span><select value={cameraId} onChange={(event) => setCameraId(event.target.value)}><option value="">Demo without registration</option>{cameras.map((camera) => <option key={camera.id} value={camera.id}>{camera.name}</option>)}</select></div>
         <div className="form-field"><span>AI mode</span><select value={aiMode} onChange={(event) => setAiMode(event.target.value)}><option value="warehouse">Warehouse boxes and barcodes</option><option value="barcode_scan">Barcode scanning</option><option value="people_count">People counting</option><option value="intrusion">Camera health and people</option></select></div>
         {aiMode === 'warehouse' && <><div className="form-grid"><Field label="Known reference length (cm)" type="number" min="0.1" step="0.1" value={referenceCm} onChange={(event) => setReferenceCm(event.target.value)} placeholder="e.g. 10" /><Field label="Same reference in video (pixels)" type="number" min="1" step="1" value={referencePx} onChange={(event) => setReferencePx(event.target.value)} placeholder="e.g. 120" /></div><p className="demo-note">Place a ruler or known-size object beside the carton at the same distance. Measure its pixel length in the video. The detected carton length will then be converted to cm.</p></>}
-        <div className="form-field"><span>Provided warehouse video</span><input type="file" accept=".mp4,.mov,.avi,.mkv,video/*" onChange={(event) => setFile(event.target.files?.[0] || null)} /></div>
-        <button className="button button-primary" onClick={uploadVideo} disabled={busy}>{busy ? 'Uploading…' : 'Upload and analyze video'}</button>
+        <div className="form-field"><span>Provided warehouse video</span><input type="file" accept=".mp4,.mov,.avi,.mkv,video/*" onChange={(event) => setFile(event.target.files?.[0] || null)} />{file && <span className="selected-file-size">Selected: {file.name} · {formatFileSize(file.size)}</span>}</div>
+        {file && file.size > 100 * 1024 * 1024 && <p className="upload-tip">This is a large file. A short 10–30 second 1080p clip with clearly visible labels will upload faster and is usually enough for a demo.</p>}
+        <button className="button button-primary" onClick={uploadVideo} disabled={busy}>{busy ? uploadProgress < 100 ? `Uploading ${uploadProgress}%…` : 'Preparing video…' : 'Upload and analyze video'}</button>
+        {busy && <div className="upload-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={uploadProgress}><div style={{ width: `${uploadProgress}%` }} /></div>}
         <div className="demo-divider"><span>OR</span></div>
         <button className="button button-secondary" onClick={openCamera}>Open registered RTSP camera</button>
         {error && <div className="form-error">{error}</div>}
